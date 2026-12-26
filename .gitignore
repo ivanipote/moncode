@@ -1,0 +1,9 @@
+node_modules
+.neon
+.env
+node_modules/
+.env*
+auth*/
+session*/
+.wwebjs_cache/
+store.json

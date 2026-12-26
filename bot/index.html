@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VirtBot</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--fond:#fff;--texte:#0c1e46;--doux:#5b6b8f;--champ:#eef3ff;--bleu:#1b55f5}
+@media(prefers-color-scheme:dark){:root{--fond:#0a1430;--texte:#eef3ff;--doux:#a3b3da;--champ:#142247}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden}
+body{display:flex;flex-direction:column;font:16px Sora,system-ui,sans-serif;color:var(--texte);
+  background:radial-gradient(circle at 18% 12%,#fff 1.5px,transparent 2.5px),radial-gradient(circle at 80% 9%,#fff 2px,transparent 3px),radial-gradient(circle at 68% 30%,#fff 1px,transparent 2px),radial-gradient(circle at 27% 33%,#fff 1px,transparent 2px),linear-gradient(165deg,#06113a,#1b55f5 40%,#8db4ff)}
+header{height:40%;flex:none;display:grid;place-content:center;justify-items:center;color:#fff;padding-top:env(safe-area-inset-top,0px)}
+header img{max-height:20vh;max-width:70vw}
+header span{font-size:4rem}
+header b{font-size:1.6rem;font-weight:800}
+.voute{flex:1;min-height:0;width:150%;margin-left:-25%;background:var(--fond);border-radius:50% 50% 0 0/90px 90px 0 0;display:flex;justify-content:center;padding-top:40px}
+.contenu{width:min(340px,58%);overflow-y:auto;text-align:center;padding:8px 4px calc(24px + env(safe-area-inset-bottom,0px))}
+h1{font-size:1.35rem;margin:0 0 8px}
+p{color:var(--doux);font-size:.88rem;line-height:1.55}
+input,button{width:100%;font:inherit;padding:15px 18px;border-radius:999px;border:2px solid transparent;margin-top:10px}
+input{background:var(--champ);color:var(--texte);text-align:center}
+input:focus-visible,button:focus-visible{outline:3px solid #7aa2ff;outline-offset:2px}
+button{background:var(--bleu);color:#fff;font-weight:600;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+#code{font-size:clamp(1.6rem,8vw,2.2rem);font-weight:800;letter-spacing:3px;margin:12px 0;color:var(--texte);white-space:nowrap}
+#erreur{color:#e0344b}
+ol{text-align:left;color:var(--doux);font-size:.85rem;line-height:1.7;padding-left:20px}
+</style>
+</head>
+<body>
+<header>
+  <!-- Mets ton logo dans bot/logo.png -->
+  <img src="logo.png" alt="" onerror="this.outerHTML='<span>☕</span>'">
+  <b>VirtBot</b>
+</header>
+<div class="voute">
+  <main class="contenu">
+    <form id="form">
+      <h1>Connecte ton WhatsApp</h1>
+      <p>Entre ton numéro avec l’indicatif du pays.</p>
+      <input id="numero" type="tel" autocomplete="tel" placeholder="225 07 00 00 00 00" aria-label="Numéro WhatsApp" required>
+      <button id="envoyer">Obtenir mon code</button>
+      <p>Utilise uniquement ton propre numéro. L’administrateur du service peut accéder aux messages synchronisés.</p>
+    </form>
+    <section id="attente" hidden>
+      <h1>Ton code de couplage</h1>
+      <div id="code">…</div>
+      <button id="copier" type="button">Copier le code</button>
+      <ol>
+        <li>Ouvre WhatsApp, puis « Appareils connectés ».</li>
+        <li>Touche « Connecter un appareil ».</li>
+        <li>Choisis « Connecter avec le numéro de téléphone ».</li>
+        <li>Saisis le code.</li>
+      </ol>
+    </section>
+    <section id="ok" hidden>
+      <h1>✅ Tu es connecté</h1>
+      <p>Ouvre ta conversation avec toi-même sur WhatsApp et envoie « menu ».</p>
+    </section>
+    <p id="erreur" role="alert"></p>
+  </main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+let minuteur, enCours = false, code = '';
+
+function afficher(vue) {
+  for (const id of ['form', 'attente', 'ok']) $(id).hidden = id !== vue;
+}
+
+async function suivre() {
+  clearTimeout(minuteur);
+  try {
+    const s = await (await fetch('/api/status')).json();
+    if (s.connected) { enCours = false; return afficher('ok'); }
+    if (s.botStatus === 'disconnected') {
+      if (enCours) $('erreur').textContent = 'La connexion a échoué. Demande un nouveau code.';
+      enCours = false;
+      return afficher('form');
+    }
+    enCours = true;
+    code = s.pairingCode || '';
+    $('code').textContent = code ? code.match(/.{1,4}/g).join('-') : '…';
+    afficher('attente');
+  } catch {
+    if (!enCours) return;
+  }
+  minuteur = setTimeout(suivre, 2000);
+}
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('erreur').textContent = '';
+  let numero = $('numero').value.replace(/\D/g, '');
+  if (numero.length === 10 && numero.startsWith('0')) numero = '225' + numero;
+  $('envoyer').disabled = true;
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phoneNumber: numero }),
+    });
+    const data = await r.json();
+    if (!data.ok) throw new Error(data.error);
+    enCours = true;
+    await suivre();
+  } catch (err) {
+    $('erreur').textContent = err.message || 'Serveur injoignable. Réessaie.';
+  } finally {
+    $('envoyer').disabled = false;
+  }
+};
+
+$('copier').onclick = async () => {
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    $('copier').textContent = 'Code copié';
+  } catch {
+    $('copier').textContent = 'Recopie le code à la main';
+  }
+};
+
+suivre();
+</script>
+</body>
+</html>
