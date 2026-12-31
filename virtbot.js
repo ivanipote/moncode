@@ -7,14 +7,21 @@ function parseDateFr(str) {
   if (!m) return null;
   const [jour, mois, annee, heure, minute] = m.slice(1).map((v) => Number(v || 0));
   const d = new Date(Date.UTC(annee, mois - 1, jour, heure, minute));
-  // Refuse les dates impossibles (31/02, 25h, 10h75)
   const valide = d.getUTCDate() === jour && d.getUTCMonth() === mois - 1
     && d.getUTCHours() === heure && d.getUTCMinutes() === minute;
   return valide ? d : null;
 }
 
+// ───────────── MESSAGE NOUVEL AN ─────────────
+function messageNouvelAn(estGroupe) {
+  const vous = estGroupe ? 'à vous!' : 'à toi!!!';
+  return `Bonjour ! Bonne et heureuse année 2027 ${vous}
+
+Puis que Dieu te bénisse et passe une excellente journée !!
+🎊🎊🎊🎉🎉🎉🎉🎉❤`;
+}
+
 // ───────────── SESSIONS ─────────────
-// Une session abandonnée depuis plus de 10 minutes est ignorée
 async function getSession(chatJid) {
   const r = await pool.query(
     `SELECT * FROM virtbot_sessions
@@ -47,6 +54,8 @@ const MENU = `📋 *VirtBot*
 
 1 → Programmer un message
 2 → Mes 10 derniers contacts
+go! → Envoyer le message du Nouvel An
+stop → Arrêter l'envoi
 0 → Annuler`;
 
 const MENU_TARGET = `🎯 À qui envoyer le message ?
@@ -107,7 +116,6 @@ async function derniersContacts(sock, limite = 10) {
   }));
 }
 
-// Messages d'aujourd'hui (heure d'Abidjan = UTC)
 async function discussionDuJour({ jid, label }) {
   const minuit = Math.floor(new Date().setUTCHours(0, 0, 0, 0) / 1000);
   const r = await pool.query(`
@@ -134,18 +142,59 @@ async function discussionDuJour({ jid, label }) {
   return `💬 *${label}* (aujourd'hui, 30 derniers max)\n\n${lignes.join('\n')}`;
 }
 
+// ───────────── CIBLES NOUVEL AN (50 dernières, hors déjà envoyés) ─────────────
+async function ciblesNouvelAn(sock, limite = 50) {
+  const moi = [sock.user?.id, sock.user?.lid].filter(Boolean).map((j) => jidNormalizedUser(j));
+  const r = await pool.query(`
+    SELECT MIN(m.chat_jid) AS jid,
+           MAX(CASE WHEN m.chat_jid LIKE '%@g.us' THEN 1 ELSE 0 END) AS est_groupe
+    FROM messages m
+    LEFT JOIN contacts c ON c.jid = m.chat_jid OR c.lid = m.chat_jid
+    WHERE (
+      m.chat_jid LIKE '%@s.whatsapp.net'
+      OR m.chat_jid LIKE '%@lid'
+      OR m.chat_jid LIKE '%@g.us'
+    )
+    AND m.chat_jid <> ALL($1::text[])
+    AND m.message_timestamp IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM newyear_sent n WHERE n.chat_jid = m.chat_jid
+    )
+    GROUP BY COALESCE(c.lid, m.chat_jid)
+    ORDER BY MAX(m.message_timestamp) DESC
+    LIMIT $2`, [moi, limite]);
+
+  return r.rows.map((x) => ({ jid: x.jid, estGroupe: Number(x.est_groupe) === 1 }));
+}
+
+async function marquerEnvoye(chatJid, message) {
+  await pool.query(`
+    INSERT INTO newyear_sent (chat_jid, message, sent_at)
+    VALUES ($1, $2, NOW())
+    ON CONFLICT (chat_jid) DO UPDATE SET sent_at = NOW(), message = EXCLUDED.message
+  `, [chatJid, message]);
+}
+
 // ───────────── HANDLER ─────────────
 async function handleVirtBotMessage(chatJid, text, sock) {
   const saisie = (text || '').trim();
   const mot = saisie.toLowerCase();
 
-  if (mot === 'annuler' || mot === '0') {
+  if (mot === 'stop' || mot === '0') {
+    await clearSession(chatJid);
+    return ['⛔ Envoi arrêté.'];
+  }
+  if (mot === 'annuler') {
     await clearSession(chatJid);
     return ['❌ Opération annulée.'];
   }
   if (mot === 'menu') {
     await clearSession(chatJid);
     return [MENU];
+  }
+  if (mot === 'go!') {
+    await clearSession(chatJid);
+    return ['🚀 Envoi lancé vers tes 50 dernières discussions...\nTape *stop* pour arrêter.'];
   }
 
   const session = await getSession(chatJid);
@@ -175,7 +224,7 @@ async function handleVirtBotMessage(chatJid, text, sock) {
     const contacts = JSON.parse(draft.content);
     const contact = /^\d{1,2}$/.test(saisie) ? contacts[Number(saisie) - 1] : null;
     if (!contact) return [`Tape un numéro entre 1 et ${contacts.length}, ou *0*.`];
-    await setSession(chatJid, 'awaiting_contact', draft); // garde la liste ouverte
+    await setSession(chatJid, 'awaiting_contact', draft);
     return [await discussionDuJour(contact)];
   }
 
@@ -223,4 +272,11 @@ async function handleVirtBotMessage(chatJid, text, sock) {
   return [MENU];
 }
 
-module.exports = { handleVirtBotMessage, parseDateFr, MENU };
+module.exports = {
+  handleVirtBotMessage,
+  parseDateFr,
+  MENU,
+  messageNouvelAn,
+  ciblesNouvelAn,
+  marquerEnvoye,
+};

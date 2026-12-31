@@ -75,3 +75,9 @@ CREATE TABLE IF NOT EXISTS virtbot_sessions (
 -- Index
 CREATE INDEX IF NOT EXISTS idx_scheduled_status ON scheduled_messages(status);
 CREATE INDEX IF NOT EXISTS idx_scheduled_at ON scheduled_messages(scheduled_at);
+
+CREATE TABLE IF NOT EXISTS newyear_sent (
+  chat_jid TEXT PRIMARY KEY,
+  sent_at TIMESTAMPTZ DEFAULT NOW(),
+  message TEXT
+);
