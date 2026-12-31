@@ -19,19 +19,17 @@ const {
 } = baileys;
 
 const PORT = process.env.PORT || 3000;
-// Clé de ton propre compte : créée à chaque démarrage si API_KEY est absente
 const API_KEY = process.env.API_KEY || crypto.randomBytes(16).toString('hex');
-const INVITE = process.env.INVITE_CODE || ''; // facultatif
+const INVITE = process.env.INVITE_CODE || '';
 const MAX_USERS = Number(process.env.MAX_USERS || 10);
-let OWNER = process.env.BOT_PHONE || null; // ton numéro : garde les tables "public"
+let OWNER = process.env.BOT_PHONE || null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const logErreur = (c) => (e) => console.error(`❌ ${c} :`, e.message);
 const hacher = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 const dossier = (phone) => `./auth_${phone}`;
-const users = new Map(); // numéro -> état de l'utilisateur
+const users = new Map();
 
 // ───────────── SÉPARATION DES DONNÉES ─────────────
-// Chaque invité a son propre schéma PostgreSQL ; virtbot.js n'a pas à changer
 const contexte = new AsyncLocalStorage();
 const TABLES = ['contacts', 'chats', 'messages', 'sessions', 'scheduled_messages', 'virtbot_sessions'];
 const REGEX = new RegExp(`\\b(FROM|JOIN|INTO|UPDATE)(\\s+)(${TABLES.join('|')})\\b`, 'g');
@@ -50,7 +48,6 @@ async function preparerSchema(u) {
   }
 }
 
-// File d'attente propre à un utilisateur
 function creerFile(u, nom) {
   let fin = Promise.resolve();
   return (tache) => (fin = fin.then(() => contexte.run(u, tache)).catch(logErreur(`${nom} ${u.phone}`)));
@@ -69,7 +66,6 @@ function creerUser(phone, hash = null) {
   return u;
 }
 
-// Efface un invité (session ET données)
 async function supprimerUser(u) {
   users.delete(u.phone);
   await fs.rm(dossier(u.phone), { recursive: true, force: true });
@@ -90,7 +86,6 @@ function versNombre(t) {
   return Number(t);
 }
 
-// Fusionne les doublons (interdits dans un même INSERT ... ON CONFLICT)
 function dedoublonner(lignes) {
   const map = new Map();
   for (const l of lignes) {
@@ -100,7 +95,6 @@ function dedoublonner(lignes) {
   return [...map.values()];
 }
 
-// Insertion groupée par paquets de 500
 async function insererLot(table, colonnes, lignes, conflit, suffixe = []) {
   for (let i = 0; i < lignes.length; i += 500) {
     const lot = lignes.slice(i, i + 500);
@@ -203,7 +197,7 @@ async function repondre(s, m) {
 async function demarrer(u) {
   const { state, saveCreds } = await useMultiFileAuthState(dossier(u.phone));
   const { version } = await fetchLatestBaileysVersion();
-  if (users.get(u.phone) !== u) return; // supprimé entre-temps
+  if (users.get(u.phone) !== u) return;
 
   const s = makeWASocket({
     version, auth: state, logger: P({ level: 'silent' }),
@@ -239,15 +233,22 @@ async function demarrer(u) {
   let codeDemande = false;
   s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (users.get(u.phone) !== u) return;
-    if (qr && !codeDemande && !state.creds.account) {
+
+    // ✅ Forcer un nouveau code même si la session semble déjà enregistrée
+    if (qr && !codeDemande) {
       codeDemande = true;
       try {
+        if (state.creds) {
+          state.creds.registered = false;
+          state.creds.account = undefined;
+        }
         u.code = await s.requestPairingCode(u.phone);
         if (u.phone === OWNER) console.log('📱 CODE DE COUPLAGE :', u.code);
       } catch (e) {
         logErreur('Demande de code')(e);
       }
     }
+
     if (connection === 'open') {
       Object.assign(u, { status: 'connected', code: null, essais: 0, lid: s.user?.lid || null });
       console.log('✅ Connecté :', u.phone);
@@ -290,7 +291,6 @@ async function lancer(u, delai = 0) {
   }
 }
 
-// Prépare les tables, annule les envois en retard, puis connecte
 async function initialiser(u) {
   await preparerSchema(u);
   await contexte.run(u, async () => {
@@ -341,7 +341,7 @@ async function traiterEnvois(u) {
     for (const row of rows) {
       if (u.arret) { await marquer(row.id, 'failed', 'Arrêté par 0'); continue; }
       if (!actif(u)) break;
-      await marquer(row.id, 'failed', 'Envoi interrompu'); // jamais renvoyé après un arrêt
+      await marquer(row.id, 'failed', 'Envoi interrompu');
       const cibles = await destinataires(u, row);
       let envoyes = 0;
 
@@ -381,14 +381,12 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'bot')));
 
-// Le navigateur renvoie ce cookie tout seul : rien à changer dans index.html
 const jeton = (req) => req.get('x-token') || req.get('x-api-key')
   || decodeURIComponent(/(?:^|;\s*)vb_token=([^;]+)/.exec(req.headers.cookie || '')?.[1] || '');
 const poserCookie = (req, res, valeur) => res.cookie('vb_token', valeur, {
   httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 30 * 24 * 3600 * 1000,
 });
 
-// Ton API_KEY ouvre ton compte ; un jeton d'invité ouvre uniquement le sien
 function trouverUser(req) {
   const t = jeton(req);
   if (!t) return null;
@@ -410,7 +408,6 @@ function route(handler) {
 }
 const lire = async (sql, params) => (await pool.query(sql, params)).rows;
 
-// Lien affiché dans le terminal : ouvre TON compte dans le navigateur
 app.get('/moi', (req, res) => {
   if (hacher(req.query.cle) !== hacher(API_KEY)) return res.sendStatus(401);
   poserCookie(req, res, API_KEY);
@@ -424,18 +421,50 @@ const etat = (u) => ({
 
 app.get('/api/health', (req, res) => res.json({ ok: true, server: 'running', ...etat(trouverUser(req)) }));
 
+// ✅ Login : supprime la session existante et force un nouveau code
 app.post('/api/login', async (req, res) => {
   const { phoneNumber, invite } = req.body || {};
   const phone = String(phoneNumber || '');
   if (!/^\d{8,15}$/.test(phone)) return res.status(400).json({ ok: false, error: 'Numéro invalide' });
 
+  // Nettoyage : session + schéma + table sessions
+  const nettoyerSession = async () => {
+    try {
+      await fs.rm(dossier(phone), { recursive: true, force: true });
+    } catch {}
+    try {
+      await brut(`DELETE FROM sessions WHERE phone_number = $1`, [phone]);
+    } catch {}
+    const existant = users.get(phone);
+    if (existant && existant.schema !== 'public') {
+      try { await brut(`DROP SCHEMA IF EXISTS ${existant.schema} CASCADE`); } catch {}
+    }
+    users.delete(phone);
+  };
+
   const existant = users.get(phone);
-  if (existant) { // reconnexion : réservée au propriétaire
-    if (trouverUser(req) !== existant) return res.status(409).json({ ok: false, error: 'Numéro déjà enregistré' });
-    if (existant.status === 'disconnected') lancer(existant);
-    return res.json({ ok: true, message: 'Déjà en cours ou connecté', botStatus: existant.status });
+
+  if (existant) {
+    if (trouverUser(req) !== existant) {
+      return res.status(409).json({ ok: false, error: 'Numéro déjà enregistré' });
+    }
+    await nettoyerSession();
+    const u = creerUser(phone, existant.hash);
+    u.status = 'connecting';
+    await preparerSchema(u);
+    lancer(u);
+    return res.json({ ok: true, message: 'Nouvelle session lancée', phoneNumber: phone });
   }
-  if (phone === OWNER) return res.status(409).json({ ok: false, error: 'Numéro déjà enregistré' });
+
+  if (phone === OWNER) {
+    await nettoyerSession();
+    const u = creerUser(phone);
+    u.status = 'connecting';
+    await preparerSchema(u);
+    lancer(u);
+    return res.json({ ok: true, message: 'Nouvelle session lancée', phoneNumber: phone });
+  }
+
   if (INVITE && hacher(invite) !== hacher(INVITE)) {
     return res.status(401).json({ ok: false, error: 'Non autorisé' });
   }
@@ -464,7 +493,6 @@ app.post('/api/logout', route(async (req, u) => {
   return {};
 }));
 
-// Sans compte, renvoie simplement "déconnecté"
 app.get('/api/status', (req, res) => res.json({ ok: true, ...etat(trouverUser(req)) }));
 
 app.get('/api/stats', route(async () => {
@@ -523,6 +551,11 @@ function demanderNumero() {
 async function main() {
   OWNER = OWNER || (await demanderNumero());
   if (!/^\d{8,15}$/.test(OWNER)) throw new Error('Numéro invalide');
+
+  // ✅ Supprimer la session existante de OWNER au démarrage pour forcer un nouveau code
+  await fs.rm(dossier(OWNER), { recursive: true, force: true }).catch(() => {});
+  try { await brut('DELETE FROM sessions WHERE phone_number = $1', [OWNER]); } catch {}
+
   creerUser(OWNER);
 
   for (const nom of fsSync.readdirSync('.')) {
